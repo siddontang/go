@@ -120,7 +120,9 @@ func (w *Wheel) cascade(tv [][]*timer, index int) int {
 	tv[index] = vec[0:0:defaultTimerSize]
 
 	for _, t := range vec {
-		w.addTimerInternal(t)
+		if t != nil {
+			w.addTimerInternal(t)
+		}
 	}
 
 	return index
@@ -147,58 +149,54 @@ func (w *Wheel) onTick() {
 	vec := w.tv1[index]
 	w.tv1[index] = vec[0:0:defaultTimerSize]
 
-	w.Unlock()
-
-	f := func(vec []*timer) {
+	// Process the slot before Stop, Reset or a later tick can reuse it.
+	// sendTime is non-blocking and goFunc starts the callback in a goroutine.
+	if len(vec) > 0 {
 		now := time.Now()
 		for _, t := range vec {
 			if t == nil {
 				continue
 			}
-
 			t.f(now, t.arg)
-
 			if t.period > 0 {
 				t.expires = t.period + w.jiffies
-				w.addTimer(t)
+				w.addTimerInternal(t)
 			}
 		}
 	}
-
-	if len(vec) > 0 {
-		go f(vec)
-	}
-}
-
-func (w *Wheel) addTimer(t *timer) {
-	w.Lock()
-	w.addTimerInternal(t)
 	w.Unlock()
 }
 
 func (w *Wheel) delTimer(t *timer) {
 	w.Lock()
+	w.delTimerInternal(t)
+	w.Unlock()
+}
+
+func (w *Wheel) delTimerInternal(t *timer) {
 	vec := t.vec
 	index := t.index
 
 	if len(vec) > index && vec[index] == t {
 		vec[index] = nil
 	}
-
-	w.Unlock()
 }
 
 func (w *Wheel) resetTimer(t *timer, when time.Duration, period time.Duration) {
-	w.delTimer(t)
+	w.Lock()
+	defer w.Unlock()
+	w.delTimerInternal(t)
 
 	t.expires = w.jiffies + uint64(when/w.tick)
 	t.period = uint64(period / w.tick)
 
-	w.addTimer(t)
+	w.addTimerInternal(t)
 }
 
 func (w *Wheel) newTimer(when time.Duration, period time.Duration,
 	f func(time.Time, interface{}), arg interface{}) *timer {
+	w.Lock()
+	defer w.Unlock()
 	t := new(timer)
 
 	t.expires = w.jiffies + uint64(when/w.tick)
@@ -208,6 +206,7 @@ func (w *Wheel) newTimer(when time.Duration, period time.Duration,
 	t.arg = arg
 
 	t.w = w
+	w.addTimerInternal(t)
 
 	return t
 }
@@ -262,8 +261,6 @@ func (w *Wheel) TickFunc(d time.Duration, f func()) *Ticker {
 		r: w.newTimer(d, d, goFunc, f),
 	}
 
-	w.addTimer(t.r)
-
 	return t
 
 }
@@ -272,8 +269,6 @@ func (w *Wheel) AfterFunc(d time.Duration, f func()) *Timer {
 	t := &Timer{
 		r: w.newTimer(d, 0, goFunc, f),
 	}
-
-	w.addTimer(t.r)
 
 	return t
 }
@@ -285,8 +280,6 @@ func (w *Wheel) NewTimer(d time.Duration) *Timer {
 		r: w.newTimer(d, 0, sendTime, c),
 	}
 
-	w.addTimer(t.r)
-
 	return t
 }
 
@@ -296,8 +289,6 @@ func (w *Wheel) NewTicker(d time.Duration) *Ticker {
 		C: c,
 		r: w.newTimer(d, d, sendTime, c),
 	}
-
-	w.addTimer(t.r)
 
 	return t
 }
